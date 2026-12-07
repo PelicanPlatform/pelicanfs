@@ -32,6 +32,7 @@ import binascii
 import hashlib
 import logging
 import os
+import re
 import zlib
 from collections.abc import Iterable
 from pathlib import Path
@@ -48,6 +49,7 @@ ALGORITHMS = ("md5", "crc32c", "crc32", "sha")
 WANT_DIGEST = ",".join(ALGORITHMS)
 
 _CHUNK_SIZE = 4 * 1024 * 1024
+_CRC_HEX_PATTERN = re.compile(r"[0-9a-fA-F]{1,8}")
 
 
 class _Hash(Protocol):
@@ -94,13 +96,20 @@ def _decode(algorithm: str, value: str) -> bytes | None:
     if algorithm in {"crc32", "crc32c"}:
         # XRootD sends crc32c base64-encoded, not hex: https://github.com/xrootd/xrootd/issues/2456
         if algorithm == "crc32c" and len(value) == 8 and value.endswith("=="):
-            return base64.b64decode(value)
+            return base64.b64decode(value, validate=True)
         # More than 32 bits: the XRootD multiuser plugin can send another algorithm under this name
         if len(value) > 8:
             logger.warning("Server sent %s=%s, which is too long for a 32-bit checksum; ignoring it", algorithm, value)
             return None
+        if not _CRC_HEX_PATTERN.fullmatch(value):
+            logger.warning("Cannot parse %s checksum value %r", algorithm, value)
+            return None
         return int(value, 16).to_bytes(4, "big")
-    return base64.b64decode(value, validate=True)
+    decoded = base64.b64decode(value, validate=True)
+    if len(decoded) != (16 if algorithm == "md5" else 20):
+        logger.warning("Server sent %s checksum with invalid length %d", algorithm, len(decoded))
+        return None
+    return decoded
 
 
 def parse_digest(values: Iterable[str]) -> dict[str, bytes]:

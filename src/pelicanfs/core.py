@@ -495,7 +495,7 @@ def _cache_failure(error: BaseException) -> BaseException | None:
     status = _http_status(failure)
     if status is not None:
         return failure if _is_retryable_status(status) else None
-    return failure if isinstance(failure, _RETRYABLE_ERRORS) else None
+    return failure if isinstance(failure, (*_RETRYABLE_ERRORS, ChecksumMismatch)) else None
 
 
 def _url_origin(url: object) -> tuple[str, str | None, int | None]:
@@ -1690,7 +1690,7 @@ class PelicanFileSystem(AsyncFileSystem):
 
         try:
             await asyncio.create_task(upload_file())
-            await self._verify_transfer(lpath, data_url)
+            await self._verify_transfer(lpath, data_url, **kwargs)
         except Exception as e:
             redact_exception(e)
             raise
@@ -1855,29 +1855,36 @@ class PelicanFileSystem(AsyncFileSystem):
         with self._transfers.cache_active(cache):
             await self.http_file_system._get_file(rpath, lpath, callback=_ByteCounter(callback, functools.partial(self._transfers.add_read, cache=cache)), **kwargs)
         try:
-            await self._verify_transfer(lpath, rpath)
-        except ChecksumMismatch:
+            await self._verify_transfer(lpath, rpath, **kwargs)
+        except Exception:
             Path(lpath).unlink(missing_ok=True)
             raise
 
-    async def _fetch_digests(self, url: str) -> dict[str, bytes]:
+    async def _fetch_digests(self, url: str, **kwargs: Any) -> dict[str, bytes]:
         """Ask the server at the full url `url` for the digests of the object, with a HEAD and Want-Digest."""
         session = await self.http_file_system.set_session()
-        kw = self.http_file_system.kwargs.copy()
-        headers = {**(kw.pop("headers", None) or {}), "Want-Digest": checksum.WANT_DIGEST}
-        async with session.head(url, headers=headers, allow_redirects=True, **kw) as r:
+        kw = {**self.http_file_system.kwargs, **kwargs}
+        kw.setdefault("allow_redirects", True)
+        headers = {k: v for k, v in (kw.pop("headers", None) or {}).items() if k.lower() != "want-digest"}
+        headers["Want-Digest"] = checksum.WANT_DIGEST
+        async with session.head(url, headers=headers, **kw) as r:
             r.raise_for_status()
             return checksum.parse_digest(r.headers.getall("Digest", ()))
 
-    async def _verify_transfer(self, lpath: object, url: str) -> None:
+    async def _verify_transfer(self, lpath: object, url: str, **kwargs: Any) -> None:
         """
         Compare the local file `lpath` with the digests the server at `url` sends. A server
         that cannot answer is not an error unless `require_checksums` is set.
         """
         if not self.verify_checksums or not isinstance(lpath, str | os.PathLike):
             return
+        headers = kwargs.get("headers", self.http_file_system.kwargs.get("headers")) or {}
+        if any(key.lower() == "range" for key in headers):
+            return
+        kwargs.pop("chunk_size", None)
+        kwargs.pop("mode", None)
         try:
-            remote = await self._fetch_digests(url)
+            remote = await self._fetch_digests(url, **kwargs)
         except _RETRYABLE_ERRORS as e:
             if self.require_checksums:
                 msg = f"Checksum verification is required, but the checksum request for {url} failed: {_error_text(e)}"

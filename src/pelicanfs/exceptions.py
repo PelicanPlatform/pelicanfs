@@ -82,11 +82,17 @@ class ChecksumMismatch(PelicanException):
     """
 
     def __init__(self, url: str, algorithm: str, local: str, remote: str) -> None:
-        super().__init__(f"{algorithm} checksum mismatch for {url}: local {local}, server {remote}")
-        self.url = url
+        super().__init__(url, algorithm, local, remote)
         self.algorithm = algorithm
         self.local = local
         self.remote = remote
+
+    @property
+    def url(self) -> str:
+        return self.args[0]
+
+    def __str__(self) -> str:
+        return f"{self.algorithm} checksum mismatch for {self.url}: local {self.local}, server {self.remote}"
 
 
 class ChecksumMissing(PelicanException):

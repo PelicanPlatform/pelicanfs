@@ -16,6 +16,7 @@ limitations under the License.
 
 import base64
 import hashlib
+import pickle
 import zlib
 
 import pytest
@@ -49,6 +50,8 @@ def test_crc32c_value():
         (["crc32=ff"], {"crc32": bytes.fromhex("000000ff")}),
         # XRootD sends crc32c in base64: https://github.com/xrootd/xrootd/issues/2456
         ([f"crc32c={base64.b64encode(bytes.fromhex(CRC32C)).decode()}"], {"crc32c": bytes.fromhex(CRC32C)}),
+        (["md5=", "md5=5d41402abc4b2a76b9719d911017c592", "sha=AAAA"], {}),
+        (["crc32=-1a2b3c4", "crc32=+ff", "crc32=0xff", "crc32c=f_f"], {}),
         # An MD5 sent under the crc32c name
         (["crc32c=0123456789abcdef0123456789abcdef"], {}),
         (["sha-256=abc, adler32=0001", "garbage", "crc32c=xyz"], {}),
@@ -56,6 +59,13 @@ def test_crc32c_value():
 )
 def test_parse_digest(headers, expected):
     assert parse_digest(headers) == expected
+
+
+def test_mismatch_pickle():
+    error = ChecksumMismatch(OBJECT, "md5", "a", "b")
+    restored = pickle.loads(pickle.dumps(error))
+    assert vars(restored) == vars(error)
+    assert str(restored) == str(error)
 
 
 def test_file_digests(tmp_path):
@@ -96,8 +106,9 @@ def test_get_verifies(httpserver: HTTPServer, get_client, get_webdav_client, tmp
     _serve(httpserver, f"crc32c={CRC32C}")
     dest = tmp_path / "obj.txt"
 
-    _fs(httpserver, get_client, get_webdav_client).get(OBJECT, str(dest))
+    _fs(httpserver, get_client, get_webdav_client).get(OBJECT, str(dest), headers={"Authorization": "Bearer test"})
 
+    assert [r.headers.get("Authorization") for r, _ in httpserver.log if "Want-Digest" in r.headers] == ["Bearer test"]
     assert dest.read_bytes() == CONTENTS
     assert _digest_requests(httpserver) == ["md5,crc32c,crc32,sha"]
 
@@ -121,8 +132,10 @@ def test_get_without_digest(httpserver: HTTPServer, get_client, get_webdav_clien
     _fs(httpserver, get_client, get_webdav_client).get(OBJECT, str(dest))
     assert dest.read_bytes() == CONTENTS
 
+    dest.unlink()
     with pytest.raises(ChecksumMissing):
         _fs(httpserver, get_client, get_webdav_client, require_checksums=True).get(OBJECT, str(dest))
+    assert not dest.exists()
 
 
 def test_get_without_verification(httpserver: HTTPServer, get_client, get_webdav_client, tmp_path):
@@ -163,3 +176,11 @@ def test_put_verifies(httpserver: HTTPServer, get_client, get_webdav_client, tmp
         with pytest.raises(ChecksumMismatch):
             pelfs.put_file(str(src), OBJECT)
     assert _digest_requests(httpserver) == ["md5,crc32c,crc32,sha"]
+
+
+def test_range_skips_digest(httpserver, get_client, get_webdav_client, tmp_path):
+    _serve(httpserver, f"md5={MD5}", contents=CONTENTS[:5])
+    dest = tmp_path / "partial"
+    _fs(httpserver, get_client, get_webdav_client).get(OBJECT, str(dest), headers={"range": "bytes=0-4"})
+    assert dest.read_bytes() == CONTENTS[:5]
+    assert not _digest_requests(httpserver)

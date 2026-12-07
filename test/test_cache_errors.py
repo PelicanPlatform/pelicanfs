@@ -715,3 +715,15 @@ def test_retry_names_error_without_message(httpserver: HTTPServer, httpserver2: 
     assert "(TimeoutError); retrying on" in caplog.text
     responses, _ = pelfs.get_access_data().get_responses("/foo/bar")
     assert responses[0].error == "TimeoutError"
+
+
+def test_get_retries_after_checksum_mismatch(httpserver, httpserver2, get_client, tmp_path):
+    _setup_director(httpserver, httpserver2)
+    for server, contents in [(httpserver, b"wrong"), (httpserver2, b"hello")]:
+        server.expect_request("/foo/bar", method="HEAD").respond_with_data("", headers={"Digest": "crc32=3610a686"})
+        server.expect_request("/foo/bar", method="GET").respond_with_data(contents)
+    pelfs = PelicanFileSystem(httpserver.url_for("/"), get_client=get_client, skip_instance_cache=True)
+    dest = tmp_path / "result"
+    pelfs.get_file("/foo/bar", str(dest))
+    assert dest.read_bytes() == b"hello"
+    _assert_first_cache_evicted(pelfs, httpserver, httpserver2)
