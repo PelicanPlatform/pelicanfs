@@ -720,7 +720,7 @@ def test_auth_handler_cancel_discards_partial_line(handler_pty):
 @needs_pty
 def test_false_valued_auth_handler_can_cancel(handler_pty, monkeypatch):
     handler = handler_pty["handler"]
-    monkeypatch.setattr(RecordingHandler, "__bool__", lambda self: False, raising=False)
+    monkeypatch.setattr(RecordingHandler, "__bool__", lambda _self: False, raising=False)
     handler.cancel = True
     handler_pty["feed"]([FAKE_JWT.encode() + b"\n"])
 
