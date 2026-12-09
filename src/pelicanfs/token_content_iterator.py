@@ -486,10 +486,10 @@ class TokenContentIterator:
                 echo = _TerminalEcho()
                 stdin_data = None if use_tty else _read_redirected_stdin()
 
-            output = self._pump_pty(master_fd, process, echo, stdin_data, handler.cancelled if handler else None)
-            echo.flush()
+            output = self._pump_pty(master_fd, process, echo, stdin_data, handler.cancelled if handler is not None else None)
             if output is None:
                 return None
+            echo.flush()
             return self._finish(process, output)
         finally:
             os.close(master_fd)

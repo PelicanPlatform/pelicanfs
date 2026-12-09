@@ -706,6 +706,28 @@ def test_auth_handler_cancelled_stops_pelican(handler_pty):
     assert handler.shown == []
 
 
+@needs_pty
+def test_auth_handler_cancel_discards_partial_line(handler_pty):
+    handler = handler_pty["handler"]
+    handler.cancelled = MagicMock(side_effect=[False, True])
+    handler_pty["feed"]([b"partial line"])
+
+    assert _jupyter_iterator()._get_token_from_pelican_binary() is None
+    assert handler.shown == []
+    assert handler.finished == [False]
+
+
+@needs_pty
+def test_false_valued_auth_handler_can_cancel(handler_pty, monkeypatch):
+    handler = handler_pty["handler"]
+    monkeypatch.setattr(RecordingHandler, "__bool__", lambda self: False, raising=False)
+    handler.cancel = True
+    handler_pty["feed"]([FAKE_JWT.encode() + b"\n"])
+
+    assert _jupyter_iterator()._get_token_from_pelican_binary() is None
+    assert handler.finished == [False]
+
+
 @pytest.mark.parametrize("missing", ["show", "ask_password", "finish", "cancelled"])
 def test_set_auth_handler_rejects_incomplete_handler(missing):
     handler = RecordingHandler()
