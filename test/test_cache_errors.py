@@ -727,3 +727,21 @@ def test_get_retries_after_checksum_mismatch(httpserver, httpserver2, get_client
     pelfs.get_file("/foo/bar", str(dest))
     assert dest.read_bytes() == b"hello"
     _assert_first_cache_evicted(pelfs, httpserver, httpserver2)
+
+
+def test_get_retries_after_checksum_request_failure(httpserver, httpserver2, get_client, tmp_path):
+    """With require_checksums, a transient failure of the checksum request moves to the next cache."""
+    _setup_director(httpserver, httpserver2)
+
+    def flaky_head(request):
+        return Response("", status=503 if "Want-Digest" in request.headers else 200)
+
+    httpserver.expect_request("/foo/bar", method="HEAD").respond_with_handler(flaky_head)
+    httpserver2.expect_request("/foo/bar", method="HEAD").respond_with_data("", headers={"Digest": "crc32=3610a686"})
+    for server in (httpserver, httpserver2):
+        server.expect_request("/foo/bar", method="GET").respond_with_data(b"hello")
+    pelfs = PelicanFileSystem(httpserver.url_for("/"), get_client=get_client, skip_instance_cache=True, require_checksums=True)
+    dest = tmp_path / "result"
+    pelfs.get_file("/foo/bar", str(dest))
+    assert dest.read_bytes() == b"hello"
+    _assert_first_cache_evicted(pelfs, httpserver, httpserver2)

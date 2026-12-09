@@ -1677,6 +1677,7 @@ class PelicanFileSystem(AsyncFileSystem):
     @_counted_operation
     async def _put_file(self, lpath: str, rpath: str, callback: Callback = DEFAULT_CALLBACK, **kwargs: Any) -> None:
         path = self._check_fspath(rpath)
+        self._require_verifiable(lpath, kwargs)
         data_url, director_response = await self.get_origin_url(path)
         _audit("pelicanfs.write", _audit_url(path), _audit_url(data_url))
 
@@ -1851,6 +1852,7 @@ class PelicanFileSystem(AsyncFileSystem):
     @_counted_operation
     @_cache_dec
     async def _get_file_from_cache(self, rpath: str, lpath: str, callback: Callback = DEFAULT_CALLBACK, **kwargs: Any) -> None:
+        self._require_verifiable(lpath, kwargs)
         cache = _host_of(rpath)
         with self._transfers.cache_active(cache):
             await self.http_file_system._get_file(rpath, lpath, callback=_ByteCounter(callback, functools.partial(self._transfers.add_read, cache=cache)), **kwargs)
@@ -1871,15 +1873,29 @@ class PelicanFileSystem(AsyncFileSystem):
             r.raise_for_status()
             return checksum.parse_digest(r.headers.getall("Digest", ()))
 
+    def _unverifiable(self, lpath: object, kwargs: dict[str, Any]) -> str | None:
+        """Return why a transfer of `lpath` with `kwargs` cannot be verified, or None if it can."""
+        if not isinstance(lpath, str | os.PathLike):
+            return "the local side is a file object"
+        headers = kwargs.get("headers", self.http_file_system.kwargs.get("headers")) or {}
+        if any(key.lower() == "range" for key in headers):
+            # The digest is for the full object
+            return "the request has a Range header"
+        return None
+
+    def _require_verifiable(self, lpath: object, kwargs: dict[str, Any]) -> None:
+        """Refuse, before any data moves, a transfer that `require_checksums` demands but that cannot be verified."""
+        if self.require_checksums and (reason := self._unverifiable(lpath, kwargs)):
+            msg = f"Checksum verification is required, but {reason}"
+            raise ChecksumMissing(msg)
+
     async def _verify_transfer(self, lpath: object, url: str, **kwargs: Any) -> None:
         """
         Compare the local file `lpath` with the digests the server at `url` sends. A server
         that cannot answer is not an error unless `require_checksums` is set.
         """
-        if not self.verify_checksums or not isinstance(lpath, str | os.PathLike):
-            return
-        headers = kwargs.get("headers", self.http_file_system.kwargs.get("headers")) or {}
-        if any(key.lower() == "range" for key in headers):
+        # The isinstance check repeats _unverifiable, to narrow the type
+        if not self.verify_checksums or self._unverifiable(lpath, kwargs) or not isinstance(lpath, str | os.PathLike):
             return
         kwargs.pop("chunk_size", None)
         kwargs.pop("mode", None)
@@ -1887,9 +1903,12 @@ class PelicanFileSystem(AsyncFileSystem):
             remote = await self._fetch_digests(url, **kwargs)
         except _RETRYABLE_ERRORS as e:
             if self.require_checksums:
+                # A transient failure stays as it is, so that a get tries the next cache
+                if _cache_failure(e) is not None:
+                    raise
                 msg = f"Checksum verification is required, but the checksum request for {url} failed: {_error_text(e)}"
                 raise ChecksumMissing(msg) from e
-            logger.debug("Cannot fetch checksums for %s: %s", url, _error_text(e))
+            logger.warning("Cannot fetch checksums for %s: %s. Continuing without verification.", url, _error_text(e))
             return
         algorithms = [name for name in checksum.ALGORITHMS if name in remote]
         local = await asyncio.to_thread(checksum.file_digests, lpath, algorithms) if algorithms else {}

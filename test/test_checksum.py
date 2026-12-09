@@ -16,6 +16,7 @@ limitations under the License.
 
 import base64
 import hashlib
+import io
 import pickle
 import zlib
 
@@ -154,13 +155,13 @@ def test_checksums(httpserver: HTTPServer, get_client, get_webdav_client):
     assert _fs(httpserver, get_client, get_webdav_client).checksums(OBJECT) == {"md5": hashlib.md5(CONTENTS).hexdigest(), "crc32c": CRC32C}
 
 
-def _serve_upload(httpserver: HTTPServer, digest: str) -> None:
+def _serve_upload(httpserver: HTTPServer, digest: str, head_status: int = 200) -> None:
     base_url = httpserver.url_for("/")
     origin_url = httpserver.url_for(OBJECT)
     httpserver.expect_request("/.well-known/pelican-configuration").respond_with_json({"director_endpoint": base_url})
     httpserver.expect_request(f"/api/v1.0/director/origin{OBJECT}").respond_with_data("", status=307, headers={"Location": origin_url})
     httpserver.expect_request(OBJECT, method="PUT").respond_with_data(status=201)
-    httpserver.expect_request(OBJECT, method="HEAD").respond_with_data("", headers={"Digest": digest})
+    httpserver.expect_request(OBJECT, method="HEAD").respond_with_data("", status=head_status, headers={"Digest": digest})
 
 
 @pytest.mark.parametrize("contents", [CONTENTS, b"other bytes"])
@@ -178,9 +179,47 @@ def test_put_verifies(httpserver: HTTPServer, get_client, get_webdav_client, tmp
     assert _digest_requests(httpserver) == ["md5,crc32c,crc32,sha"]
 
 
+@pytest.mark.parametrize("require", [False, True])
+def test_put_refused_checksum_request(httpserver, get_client, get_webdav_client, tmp_path, caplog, require):
+    """A refused checksum request is visible: a warning, or ChecksumMissing if checksums are required."""
+    _serve_upload(httpserver, f"crc32c={CRC32C}", head_status=403)
+    src = tmp_path / "obj.txt"
+    src.write_bytes(CONTENTS)
+    pelfs = _fs(httpserver, get_client, get_webdav_client, require_checksums=require)
+
+    with caplog.at_level("WARNING", logger="fsspec.pelican"):
+        if require:
+            with pytest.raises(ChecksumMissing):
+                pelfs.put_file(str(src), OBJECT)
+        else:
+            pelfs.put_file(str(src), OBJECT)
+            assert "Continuing without verification" in caplog.text
+
+
+def test_put_file_object(httpserver, get_client, get_webdav_client):
+    """A file object cannot be verified, so it is refused before the upload if checksums are required."""
+    _serve_upload(httpserver, f"crc32c={CRC32C}")
+
+    _fs(httpserver, get_client, get_webdav_client).put_file(io.BytesIO(CONTENTS), OBJECT)
+    assert [r.method for r, _ in httpserver.log if r.path == OBJECT] == ["PUT"]
+
+    httpserver.clear_log()
+    with pytest.raises(ChecksumMissing):
+        _fs(httpserver, get_client, get_webdav_client, require_checksums=True).put_file(io.BytesIO(CONTENTS), OBJECT)
+    assert not [r for r, _ in httpserver.log if r.path == OBJECT]
+
+
 def test_range_skips_digest(httpserver, get_client, get_webdav_client, tmp_path):
     _serve(httpserver, f"md5={MD5}", contents=CONTENTS[:5])
     dest = tmp_path / "partial"
     _fs(httpserver, get_client, get_webdav_client).get(OBJECT, str(dest), headers={"range": "bytes=0-4"})
     assert dest.read_bytes() == CONTENTS[:5]
     assert not _digest_requests(httpserver)
+
+
+def test_range_refused_when_required(httpserver, get_client, get_webdav_client, tmp_path):
+    _serve(httpserver, f"md5={MD5}", contents=CONTENTS[:5])
+    dest = tmp_path / "partial"
+    with pytest.raises(ChecksumMissing, match="Range"):
+        _fs(httpserver, get_client, get_webdav_client, require_checksums=True).get(OBJECT, str(dest), headers={"range": "bytes=0-4"})
+    assert not dest.exists()

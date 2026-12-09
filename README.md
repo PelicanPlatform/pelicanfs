@@ -348,7 +348,7 @@ The special Cache value `"+"` indicates that your preferred Caches should be tri
 
 ### Checksums
 
-As the Pelican Go client does, `get()` and `put()` verify each object they transfer. After the transfer, PelicanFS asks the server for the object's checksums ([RFC 3230](https://www.rfc-editor.org/rfc/rfc3230) `Want-Digest`) and compares them with the local file. It knows `md5`, `crc32c`, `crc32` and `sha` (SHA-1). If a checksum is different, it raises `pelicanfs.exceptions.ChecksumMismatch`, and a download removes the local file. A server that reports no checksum is accepted, unless you set `require_checksums=True`.
+As the Pelican Go client does, `get()` and `put()` verify each object they transfer. After the transfer, PelicanFS asks the server for the object's checksums ([RFC 3230](https://www.rfc-editor.org/rfc/rfc3230) `Want-Digest`) and compares them with the local file. It knows `md5`, `crc32c`, `crc32` and `sha` (SHA-1). If a checksum is different, it raises `pelicanfs.exceptions.ChecksumMismatch`, and a download removes the local file. A server that reports no checksum is accepted, unless you set `require_checksums=True`. A transfer with a `Range` header or a file object is not verified, and `require_checksums=True` refuses it with `ChecksumMissing`.
 
 ```python
 fs = PelicanFileSystem("pelican://osg-htc.org", require_checksums=True)
