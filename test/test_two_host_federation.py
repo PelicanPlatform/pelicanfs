@@ -403,7 +403,9 @@ def test_get_recursive_writes_nothing_outside_the_destination(two_host_federatio
     prefix they share depends on the call, so each case pairs a name shape with a call
     shape: maxdepth leaves the collection itself out of the sources, and a trailing
     slash copies the contents rather than the collection. The cache serves every object
-    here, so nothing but the listing's refusal stops the write.
+    here, so the write is not stopped for want of something to write. The listing's
+    refusal stops it. Newer fsspec releases also refuse such a local path themselves,
+    with a ValueError; on the older ones pelicanfs supports, the refusal is the only guard.
     """
     listing = multistatus("/foo/hostile/", *names)
     under_hostile = re.compile(r"/foo/hostile.*")

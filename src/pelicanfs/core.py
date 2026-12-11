@@ -1247,9 +1247,17 @@ class PelicanFileSystem(AsyncFileSystem):
         # A recursive get() turns listed names into local paths, so a ".." in one could
         # write outside the destination. Nothing is named "..", so no listing needs one.
         # A ".." in a path the caller passes is the caller's choice, and is not checked.
+        #
+        # A listing also names only what is inside the collection it lists. The client
+        # resolves a relative href before we see it, so "../../x" arrives with no ".."
+        # left in it and is caught here instead, as a name outside the collection.
+        inside = f"{remote_dir.rstrip('/')}/"
         for resource in resources:
             if ".." in resource.path.split("/"):
                 msg = f'The listing of {redact_query(url)} names {resource.path!r}, which has a ".." in it'
+                raise InvalidListing(msg)
+            if not resource.path.startswith(inside):
+                msg = f"The listing of {redact_query(url)} names {resource.path!r}, which is outside the collection"
                 raise InvalidListing(msg)
 
         if detail:

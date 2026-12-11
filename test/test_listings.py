@@ -146,6 +146,34 @@ def test_ls_detail_rejects_a_name_with_dot_dot(httpserver: HTTPServer, get_clien
         pelfs.ls("/foo/bar", detail=True)
 
 
+@pytest.mark.parametrize(
+    "href",
+    [
+        # Relative hrefs, which the client resolves against the collection, leaving no
+        # ".." to catch; then absolute ones: elsewhere, the parent's, and a sibling
+        # whose name begins with the collection's
+        "../../outside/x",
+        "../x",
+        "/outside/x",
+        "/foo/x",
+        "/foo/barn/x",
+    ],
+)
+def test_ls_rejects_a_name_outside_the_collection(httpserver: HTTPServer, get_client, get_webdav_client, href):
+    """A listing names only what is inside the collection it lists."""
+    pelfs = _listing_filesystem(httpserver, get_client, get_webdav_client, _listing_of(href))
+
+    with pytest.raises(InvalidListing):
+        pelfs.ls("/foo/bar", detail=False)
+
+
+def test_ls_keeps_a_relative_name_inside_the_collection(httpserver: HTTPServer, get_client, get_webdav_client):
+    """A relative href is refused for where it leads, not for being relative."""
+    pelfs = _listing_filesystem(httpserver, get_client, get_webdav_client, _listing_of("a/b"))
+
+    assert pelfs.ls("/foo/bar", detail=False) == ["/foo/bar/a/b"]
+
+
 @pytest.mark.parametrize("href", ["/foo/bar/..b", "/foo/bar/a..", "/foo/bar/...", "/foo/bar/./b", "/foo/bar//b"])
 def test_ls_keeps_a_name_with_dots_that_are_not_dot_dot(httpserver: HTTPServer, get_client, get_webdav_client, href):
     """Only a whole ".." segment is refused: dots inside a name, and ".", cannot climb."""
