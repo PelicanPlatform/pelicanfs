@@ -1232,7 +1232,7 @@ class PelicanFileSystem(AsyncFileSystem):
             # An object
             return out
         if not detail:
-            return sorted(self._remove_host_from_path(item["name"]) for item in out)
+            return sorted({self._remove_host_from_path(item["name"]) for item in out})
         # _remove_host_from_paths changes the dicts in place, so give out copies
         return [dict(item) for item in out]
 

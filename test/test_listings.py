@@ -144,6 +144,21 @@ def _listing_of(href):
 </D:multistatus>"""
 
 
+def test_ls_names_drop_duplicate_hrefs(httpserver: HTTPServer, get_client, get_webdav_client):
+    """A name the server lists twice appears once in ls(detail=False)."""
+    listing = _listing_of("/foo/bar/file1.txt").replace(
+        "</D:multistatus>",
+        """  <D:response>
+    <D:href>/foo/bar/file1.txt</D:href>
+    <D:propstat><D:prop><D:getcontentlength>13</D:getcontentlength></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>
+  </D:response>
+</D:multistatus>""",
+    )
+    pelfs = _listing_filesystem(httpserver, get_client, get_webdav_client, listing)
+
+    assert pelfs.ls("/foo/bar", detail=False) == ["/foo/bar/file1.txt"]
+
+
 @pytest.mark.parametrize(
     ("name", "listed"),
     [
