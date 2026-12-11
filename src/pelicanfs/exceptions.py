@@ -74,3 +74,28 @@ class NoCredentialsException(PelicanException):
     """
     Credential is required but was not discovered
     """
+
+
+class ChecksumMismatch(PelicanException):
+    """
+    The checksum of the transferred data differs from the checksum the server reports
+    """
+
+    def __init__(self, url: str, algorithm: str, local: str, remote: str) -> None:
+        super().__init__(url, algorithm, local, remote)
+        self.algorithm = algorithm
+        self.local = local
+        self.remote = remote
+
+    @property
+    def url(self) -> str:
+        return self.args[0]
+
+    def __str__(self) -> str:
+        return f"{self.algorithm} checksum mismatch for {self.url}: local {self.local}, server {self.remote}"
+
+
+class ChecksumMissing(PelicanException):
+    """
+    Checksum verification is required, but the server reported no usable checksum
+    """
