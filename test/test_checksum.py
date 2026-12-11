@@ -180,9 +180,10 @@ def test_put_verifies(httpserver: HTTPServer, get_client, get_webdav_client, tmp
 
 
 @pytest.mark.parametrize("require", [False, True])
-def test_put_refused_checksum_request(httpserver, get_client, get_webdav_client, tmp_path, caplog, require):
-    """A refused checksum request is visible: a warning, or ChecksumMissing if checksums are required."""
-    _serve_upload(httpserver, f"crc32c={CRC32C}", head_status=403)
+@pytest.mark.parametrize("head_status", [403, 503])
+def test_put_failed_checksum_request(httpserver, get_client, get_webdav_client, tmp_path, caplog, require, head_status):
+    """A failed checksum request is visible: a warning, or ChecksumMissing if checksums are required."""
+    _serve_upload(httpserver, f"crc32c={CRC32C}", head_status=head_status)
     src = tmp_path / "obj.txt"
     src.write_bytes(CONTENTS)
     pelfs = _fs(httpserver, get_client, get_webdav_client, require_checksums=require)

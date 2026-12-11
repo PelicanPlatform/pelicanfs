@@ -1857,7 +1857,7 @@ class PelicanFileSystem(AsyncFileSystem):
         with self._transfers.cache_active(cache):
             await self.http_file_system._get_file(rpath, lpath, callback=_ByteCounter(callback, functools.partial(self._transfers.add_read, cache=cache)), **kwargs)
         try:
-            await self._verify_transfer(lpath, rpath, **kwargs)
+            await self._verify_transfer(lpath, rpath, retry_on_cache=True, **kwargs)
         except Exception:
             Path(lpath).unlink(missing_ok=True)
             raise
@@ -1889,10 +1889,11 @@ class PelicanFileSystem(AsyncFileSystem):
             msg = f"Checksum verification is required, but {reason}"
             raise ChecksumMissing(msg)
 
-    async def _verify_transfer(self, lpath: object, url: str, **kwargs: Any) -> None:
+    async def _verify_transfer(self, lpath: object, url: str, *, retry_on_cache: bool = False, **kwargs: Any) -> None:
         """
         Compare the local file `lpath` with the digests the server at `url` sends. A server
-        that cannot answer is not an error unless `require_checksums` is set.
+        that cannot answer is not an error unless `require_checksums` is set. With
+        `retry_on_cache`, a transient failure of the checksum request is raised as it is.
         """
         # The isinstance check repeats _unverifiable, to narrow the type
         if not self.verify_checksums or self._unverifiable(lpath, kwargs) or not isinstance(lpath, str | os.PathLike):
@@ -1904,7 +1905,7 @@ class PelicanFileSystem(AsyncFileSystem):
         except _RETRYABLE_ERRORS as e:
             if self.require_checksums:
                 # A transient failure stays as it is, so that a get tries the next cache
-                if _cache_failure(e) is not None:
+                if retry_on_cache and _cache_failure(e) is not None:
                     raise
                 msg = f"Checksum verification is required, but the checksum request for {url} failed: {_error_text(e)}"
                 raise ChecksumMissing(msg) from e
