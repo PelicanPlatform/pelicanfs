@@ -31,6 +31,7 @@ __lazy_modules__ = {
     "types",
     "urllib.parse",
     "weakref",
+    f"{__spec__.parent}",
     f"{__spec__.parent}.dir_header_parser",
     f"{__spec__.parent}.exceptions",
     f"{__spec__.parent}.log_utils",
@@ -43,6 +44,7 @@ import contextvars
 import functools
 import inspect
 import logging
+import os
 import re
 import sys
 import threading
@@ -62,12 +64,13 @@ from typing import Any, NoReturn, TypeVar, cast, overload
 import aiohttp
 import cachetools
 import fsspec.implementations.http as fshttp
-from fsspec.asyn import AsyncFileSystem, sync
+from fsspec.asyn import AsyncFileSystem, sync, sync_wrapper
 from fsspec.callbacks import DEFAULT_CALLBACK, Callback
 from fsspec.mapping import FSMap
 from fsspec.utils import glob_translate
 from pelican_webdav_client import Client, InvalidResponseError, MethodNotAllowedError, NotFoundError, Resource, ResponseError, trace_config
 
+from . import checksum
 from .dir_header_parser import (
     DirectorResponse,
     get_collections_url,
@@ -75,6 +78,8 @@ from .dir_header_parser import (
 )
 from .exceptions import (
     BadDirectorResponse,
+    ChecksumMismatch,
+    ChecksumMissing,
     DirectorError,
     InvalidDestinationURL,
     InvalidListing,
@@ -490,7 +495,7 @@ def _cache_failure(error: BaseException) -> BaseException | None:
     status = _http_status(failure)
     if status is not None:
         return failure if _is_retryable_status(status) else None
-    return failure if isinstance(failure, _RETRYABLE_ERRORS) else None
+    return failure if isinstance(failure, (*_RETRYABLE_ERRORS, ChecksumMismatch)) else None
 
 
 def _url_origin(url: object) -> tuple[str, str | None, int | None]:
@@ -536,6 +541,8 @@ class PelicanFileSystem(AsyncFileSystem):
         oidc_timeout_seconds: int = 300,
         pty_buffer_size: int = 1024,
         select_timeout: float = 0.1,
+        verify_checksums: bool = True,
+        require_checksums: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(self, asynchronous=asynchronous, loop=loop, **kwargs)
@@ -577,6 +584,10 @@ class PelicanFileSystem(AsyncFileSystem):
         self.oidc_timeout_seconds = oidc_timeout_seconds
         self.pty_buffer_size = pty_buffer_size
         self.select_timeout = select_timeout
+
+        # As in the Go client: get and put compare checksums with the server when it sends them
+        self.verify_checksums = verify_checksums or require_checksums
+        self.require_checksums = require_checksums
 
         # These are all not implemented in the http fsspec and as such are not implemented in the pelican fsspec
         # They will raise NotImplementedErrors when called. (mkdir/makedirs are handled by our own
@@ -691,6 +702,7 @@ class PelicanFileSystem(AsyncFileSystem):
         # strings at their call sites. Unknown names default to read below.
         read_operations = {
             "_cat_file",
+            "_checksums",
             "_exists_via_cache",
             "_info",
             "_info_from_cache",
@@ -1665,6 +1677,7 @@ class PelicanFileSystem(AsyncFileSystem):
     @_counted_operation
     async def _put_file(self, lpath: str, rpath: str, callback: Callback = DEFAULT_CALLBACK, **kwargs: Any) -> None:
         path = self._check_fspath(rpath)
+        self._require_verifiable(lpath, kwargs)
         data_url, director_response = await self.get_origin_url(path)
         _audit("pelicanfs.write", _audit_url(path), _audit_url(data_url))
 
@@ -1678,6 +1691,7 @@ class PelicanFileSystem(AsyncFileSystem):
 
         try:
             await asyncio.create_task(upload_file())
+            await self._verify_transfer(lpath, data_url, **kwargs)
         except Exception as e:
             redact_exception(e)
             raise
@@ -1838,9 +1852,84 @@ class PelicanFileSystem(AsyncFileSystem):
     @_counted_operation
     @_cache_dec
     async def _get_file_from_cache(self, rpath: str, lpath: str, callback: Callback = DEFAULT_CALLBACK, **kwargs: Any) -> None:
+        self._require_verifiable(lpath, kwargs)
         cache = _host_of(rpath)
         with self._transfers.cache_active(cache):
-            return await self.http_file_system._get_file(rpath, lpath, callback=_ByteCounter(callback, functools.partial(self._transfers.add_read, cache=cache)), **kwargs)
+            await self.http_file_system._get_file(rpath, lpath, callback=_ByteCounter(callback, functools.partial(self._transfers.add_read, cache=cache)), **kwargs)
+        try:
+            await self._verify_transfer(lpath, rpath, retry_on_cache=True, **kwargs)
+        except Exception:
+            Path(lpath).unlink(missing_ok=True)
+            raise
+
+    async def _fetch_digests(self, url: str, **kwargs: Any) -> dict[str, bytes]:
+        """Ask the server at the full url `url` for the digests of the object, with a HEAD and Want-Digest."""
+        session = await self.http_file_system.set_session()
+        kw = {**self.http_file_system.kwargs, **kwargs}
+        kw.setdefault("allow_redirects", True)
+        headers = {k: v for k, v in (kw.pop("headers", None) or {}).items() if k.lower() != "want-digest"}
+        headers["Want-Digest"] = checksum.WANT_DIGEST
+        async with session.head(url, headers=headers, **kw) as r:
+            r.raise_for_status()
+            return checksum.parse_digest(r.headers.getall("Digest", ()))
+
+    def _unverifiable(self, lpath: object, kwargs: dict[str, Any]) -> str | None:
+        """Return why a transfer of `lpath` with `kwargs` cannot be verified, or None if it can."""
+        if not isinstance(lpath, str | os.PathLike):
+            return "the local side is a file object"
+        headers = kwargs.get("headers", self.http_file_system.kwargs.get("headers")) or {}
+        if any(key.lower() == "range" for key in headers):
+            # The digest is for the full object
+            return "the request has a Range header"
+        return None
+
+    def _require_verifiable(self, lpath: object, kwargs: dict[str, Any]) -> None:
+        """Refuse, before any data moves, a transfer that `require_checksums` demands but that cannot be verified."""
+        if self.require_checksums and (reason := self._unverifiable(lpath, kwargs)):
+            msg = f"Checksum verification is required, but {reason}"
+            raise ChecksumMissing(msg)
+
+    async def _verify_transfer(self, lpath: object, url: str, *, retry_on_cache: bool = False, **kwargs: Any) -> None:
+        """
+        Compare the local file `lpath` with the digests the server at `url` sends. A server
+        that cannot answer is not an error unless `require_checksums` is set. With
+        `retry_on_cache`, a transient failure of the checksum request is raised as it is.
+        """
+        # The isinstance check repeats _unverifiable, to narrow the type
+        if not self.verify_checksums or self._unverifiable(lpath, kwargs) or not isinstance(lpath, str | os.PathLike):
+            return
+        kwargs.pop("chunk_size", None)
+        kwargs.pop("mode", None)
+        try:
+            remote = await self._fetch_digests(url, **kwargs)
+        except _RETRYABLE_ERRORS as e:
+            if self.require_checksums:
+                # A transient failure stays as it is, so that a get tries the next cache
+                if retry_on_cache and _cache_failure(e) is not None:
+                    raise
+                msg = f"Checksum verification is required, but the checksum request for {url} failed: {_error_text(e)}"
+                raise ChecksumMissing(msg) from e
+            logger.warning("Cannot fetch checksums for %s: %s. Continuing without verification.", url, _error_text(e))
+            return
+        algorithms = [name for name in checksum.ALGORITHMS if name in remote]
+        local = await asyncio.to_thread(checksum.file_digests, lpath, algorithms) if algorithms else {}
+        checksum.verify(url, local, remote, require=self.require_checksums)
+
+    @_cache_dec
+    async def _checksums(self, path: str) -> dict[str, str]:
+        """
+        Return the checksums the server reports for the object at `path`, as hex strings
+        keyed by RFC 3230 algorithm name (md5, crc32c, crc32, sha). The server can send
+        any or none of them.
+        """
+        try:
+            return checksum.to_hex(await self._fetch_digests(path))
+        except aiohttp.ClientResponseError as e:
+            if e.status == 404:
+                raise FileNotFoundError(path) from e
+            raise
+
+    checksums = sync_wrapper(_checksums)
 
     @_traced
     async def _info(self, path: str, **kwargs: Any) -> dict[str, Any]:
