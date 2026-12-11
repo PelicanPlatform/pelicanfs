@@ -124,6 +124,8 @@ content = pelfs.cat("/pelicanplatform/test/hello-world.txt")
 print(content)
 ```
 
+With fsspec, a `pelican://` URL also gives the federation, for example `fsspec.open("pelican://osg-htc.org/pelicanplatform/test/hello-world.txt")`. Each federation gets its own filesystem instance. The instance keeps its federation when it is pickled, for example to send it to a Dask worker.
+
 ### Using the OSDF Scheme
 
 The Open Science Data Federation (OSDF) is a specific Pelican federation operated by the OSG Consortium. The `osdf://` scheme is a convenience shortcut that automatically connects to the OSDF federation at `osg-htc.org`, so you don't need to specify the discovery URL explicitly.

@@ -626,6 +626,20 @@ class PelicanFileSystem(AsyncFileSystem):
             return cls._osdf_prefix + (namespace_path if namespace_path.startswith("/") else f"/{namespace_path}")
         return path
 
+    @classmethod
+    def _get_kwargs_from_urls(cls, path: str) -> dict[str, Any]:
+        """
+        Give the federation of a pelican://host/... URL to the constructor.
+
+        Then fsspec makes one cached instance for each federation, and the instance
+        keeps its federation when it is pickled.
+        """
+        parsed = urllib.parse.urlparse(path)
+        if parsed.scheme != "pelican" or not parsed.netloc:
+            return {}
+        # The same form that _check_fspath gives
+        return {"federation_discovery_url": parsed._replace(path="/", fragment="", query="", params="").geturl()}
+
     @staticmethod
     def _remove_host_from_path(path: str) -> str:
         parsed_url = urllib.parse.urlparse(path)
@@ -1615,6 +1629,8 @@ class PelicanFileSystem(AsyncFileSystem):
         """
         if not self.discovery_url:
             self.discovery_url = discovery_str
+            # Pickle and to_json rebuild the filesystem from storage_options
+            self.storage_options = {**self.storage_options, "federation_discovery_url": discovery_str}
         elif self.discovery_url != discovery_str:
             msg = redact_query(f"Discovery URL {self.discovery_url} does not match {discovery_str}")
             logger.error("%s", msg)
@@ -2113,6 +2129,11 @@ class OSDFFileSystem(PelicanFileSystem):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__("pelican://osg-htc.org", **kwargs)
+
+    @classmethod
+    def _get_kwargs_from_urls(cls, path: str) -> dict[str, Any]:  # noqa: ARG003
+        """The federation is always the OSDF, and __init__ takes no federation_discovery_url."""
+        return {}
 
 
 def PelicanMap(root: str, pelfs: PelicanFileSystem, check: bool = False, create: bool = False) -> FSMap:
