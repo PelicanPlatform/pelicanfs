@@ -878,7 +878,7 @@ PelicanMap(root, pelfs, check=False, create=False)
 
 **Problem:** `NoAvailableSource` error when trying to access a file
 
-**Solution:** This usually means no Cache or Origin is available for the namespace. The error message lists each Cache tried and why it failed. If the Director itself returned an error status, you get `DirectorError`, a subclass of `NoAvailableSource`. Check:
+**Solution:** This usually means no Cache or Origin is available for the namespace. The error message lists each Cache tried and why it failed. If the Director itself returned an error status, you get `DirectorError`, a subclass of `NoAvailableSource`. If the Director returns 404, no namespace of the federation serves the path. Then you get `NamespaceNotFound`, which is a `DirectorError` and also a `FileNotFoundError`, and `exists()` returns `False`. Check:
 - The namespace path is correct
 - The federation URL is correct
 - Network connectivity to the federation

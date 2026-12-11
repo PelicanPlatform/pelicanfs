@@ -39,6 +39,12 @@ class DirectorError(NoAvailableSource):
     """
 
 
+class NamespaceNotFound(DirectorError, FileNotFoundError):
+    """
+    The director answered 404: no namespace of the federation serves the path
+    """
+
+
 class InvalidMetadata(PelicanException):
     """
     No Pelican metadata was found for the federation

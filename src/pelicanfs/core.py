@@ -84,6 +84,7 @@ from .exceptions import (
     InvalidDestinationURL,
     InvalidListing,
     InvalidMetadata,
+    NamespaceNotFound,
     NoAvailableSource,
     NoCollectionsUrl,
 )
@@ -474,6 +475,10 @@ def _is_retryable_status(status: int) -> bool:
 def _underlying_error(error: BaseException) -> BaseException | None:
     """Return the error that a FileNotFoundError from fsspec's _info or pelicanfs wraps."""
     return error.__cause__ if isinstance(error, FileNotFoundError) else error
+
+
+def _namespace_not_found_message(url: str, path: str) -> str:
+    return f"Director returned HTTP 404 for {redact_query(url)}: no namespace of the federation serves {path}"
 
 
 def _http_status(error: BaseException | None) -> int | None:
@@ -876,6 +881,7 @@ class PelicanFileSystem(AsyncFileSystem):
         """
         Returns the header response from a GET call to the director
         """
+        path = urllib.parse.urlsplit(fileloc).path
         if fileloc[0] == "/":
             fileloc = fileloc[1:]
 
@@ -900,6 +906,11 @@ class PelicanFileSystem(AsyncFileSystem):
             url = urllib.parse.urljoin(self.director_url, fileloc)
         session = await self.http_file_system.set_session()
         async with session.get(url, allow_redirects=False) as resp:
+            if resp.status == 404:
+                msg = _namespace_not_found_message(url, path)
+                # A normal answer for exists()
+                logger.debug("%s", msg)
+                raise NamespaceNotFound(msg)
             if resp.status >= 400:
                 msg = f"Director returned HTTP {resp.status} for {redact_query(url)}"
                 logger.error("%s", msg)
@@ -1063,6 +1074,10 @@ class PelicanFileSystem(AsyncFileSystem):
             session = await self.http_file_system.set_session()
             async with session.request("PROPFIND", url, timeout=timeout, allow_redirects=False) as resp:
                 if "Link" not in resp.headers:
+                    if resp.status == 404:
+                        msg = _namespace_not_found_message(url, fparsed.path)
+                        logger.debug("%s", msg)
+                        raise NamespaceNotFound(msg)
                     msg = f"Director returned HTTP {resp.status} with no Link header for {redact_query(url)}"
                     raise BadDirectorResponse(msg)
                 collections_url = get_collections_url(resp.headers)
@@ -1303,7 +1318,7 @@ class PelicanFileSystem(AsyncFileSystem):
         """
         try:
             list_url = await self._collections_url(path, "_is_collection")
-        except NoCollectionsUrl:
+        except (NoCollectionsUrl, NamespaceNotFound):
             # No collections endpoint means nothing in this namespace can be listed,
             # so nothing in it is usefully a collection
             return False
@@ -1402,13 +1417,14 @@ class PelicanFileSystem(AsyncFileSystem):
         path = self._check_fspath(path)
         return await self.http_file_system._du(path, total, maxdepth, **kwargs)
 
-    @_dirlist_dec
+    @_traced
     async def _isfile(self, path: str) -> bool:
+        path = self._check_fspath(path)
         try:
-            items = await self._ls_real(path, detail=False)
+            items = await self._ls_real(await self._collections_url(path, "_isfile"), detail=False)
         except (FileNotFoundError, ValueError, InvalidListing):
-            # Nothing to list, or a listing refused for what it names -- and a listing
-            # with names in it is a collection's
+            # No namespace, nothing to list, or a listing refused for what it names --
+            # and a listing with names in it is a collection's
             return False
         if items:
             # A non-empty listing is a collection
@@ -1829,7 +1845,10 @@ class PelicanFileSystem(AsyncFileSystem):
             self._check_fspath(path)
         except (InvalidDestinationURL, InvalidMetadata, ValueError):
             return False
-        return await self._exists_via_cache(path, **kwargs)
+        try:
+            return await self._exists_via_cache(path, **kwargs)
+        except NamespaceNotFound:
+            return False
 
     @_cache_dec
     async def _exists_via_cache(self, path: str, **kwargs: Any) -> bool:
@@ -2064,6 +2083,9 @@ class PelicanFileSystem(AsyncFileSystem):
         with _audit_errors():
             try:
                 await self.get_working_cache(first)
+            except NamespaceNotFound:
+                # Each object fails with the same error, so a warning adds nothing
+                pass
             except Exception as e:
                 # Still best effort, but worth saying out loud: if warming fails
                 # systematically, every object goes back to the director on its own --
