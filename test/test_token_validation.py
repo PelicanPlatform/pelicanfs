@@ -106,7 +106,7 @@ def test_valid_token(ec_keys, issuer, scope, caplog):
     with caplog.at_level(logging.WARNING):
         assert is_valid_token(deserialized, scope=scope, issuer=[issuer])
         # No warnings expected here
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_token_expiration_later(ec_keys, issuer, scope, caplog):
@@ -151,7 +151,7 @@ def test_scope_unchecked(ec_keys, issuer, caplog):
         valid = is_valid_token(deserialized, scope=None, issuer=[issuer])
         assert valid
         # No warnings expected here
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 def test_multiple_audiences(ec_keys, issuer, scope, caplog):
@@ -162,7 +162,7 @@ def test_multiple_audiences(ec_keys, issuer, scope, caplog):
         valid = is_valid_token(deserialized, scope=scope, issuer=[issuer])
         assert valid
         # No warnings expected here
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.levelno >= logging.WARNING] == []
 
 
 # ------------------------
