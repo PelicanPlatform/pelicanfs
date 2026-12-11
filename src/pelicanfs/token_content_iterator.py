@@ -161,6 +161,10 @@ class _TerminalEcho:
         self.pending = ""
 
 
+class _HandlerCancelled(Exception):
+    """The auth handler returned None from ask_password."""
+
+
 class _HandlerEcho:
     """
     Line-based echo through an AuthHandler.
@@ -192,6 +196,12 @@ class _HandlerEcho:
             self.handler.show(redacted, match.group(0))
         elif _PASSWORD_PROMPT_PATTERN.search(line):
             password = self.handler.ask_password(redacted)
+            if password is None:
+                raise _HandlerCancelled
+            if not isinstance(password, str):
+                msg = f"Auth handler ask_password returned {type(password).__name__}, not str or None"
+                logger.warning(msg)
+                raise TypeError(msg)
             os.write(self.master_fd, (password + "\n").encode())
         else:
             self.handler.show(redacted)
@@ -401,6 +411,9 @@ class TokenContentIterator:
                 return token
             finally:
                 _finish_handler(handler, token is not None)
+        except _HandlerCancelled:
+            logger.info("OIDC device flow cancelled by the auth handler")
+            return None
         except Exception as err:
             logger.debug("Error invoking pelican binary: %s", err, exc_info=True)
             return None

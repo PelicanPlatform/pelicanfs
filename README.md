@@ -461,7 +461,7 @@ class MyHandler:
         """One line of output. `url` is the authorization URL, if the line has one."""
 
     def ask_password(self, prompt):
-        """Return the password for the local token file."""
+        """Return the password for the local token file, or None to cancel."""
 
     def cancelled(self):
         """Return True to stop the flow, for example when the user closes the dialog."""
@@ -476,7 +476,7 @@ pelicanfs.set_auth_handler(MyHandler())
 
 All four methods are necessary. The handler applies to all filesystems in the process and replaces the Jupyter behavior. `set_auth_handler(None)` restores the default.
 
-PelicanFS calls the handler from the thread that runs the I/O (not the thread of the caller, unless the filesystem is asynchronous):
+PelicanFS calls the handler from the thread that runs the I/O (not the thread of the caller, unless the filesystem is asynchronous). With an asynchronous filesystem, the handler runs on the event loop thread, so it must not wait on that loop:
 
 - `ask_password` blocks the flow until it returns.
 - `cancelled` is polled while PelicanFS waits for `pelican`, but not during `ask_password`.

@@ -23,15 +23,17 @@ class AuthHandler(Protocol):
     """
     The user interface for the OIDC device flow, for a program that owns the screen (such as a TUI).
 
-    The methods are called from the thread that runs the flow, which is not the
-    caller's thread. An exception from ``show`` or ``ask_password`` stops the flow.
+    The methods are called from the thread that runs the I/O, not the caller's thread,
+    unless the filesystem is asynchronous: then it is the event loop thread, so a
+    handler must not wait on that loop. An exception from ``show`` or ``ask_password``
+    stops the flow.
     """
 
     def show(self, text: str, url: str | None = None) -> None:
         """Show one line of pelican output (no line ending). ``url`` is the device URL, if the line has one."""
 
-    def ask_password(self, prompt: str) -> str:
-        """Return the password for the local credential file. This blocks the flow."""
+    def ask_password(self, prompt: str) -> str | None:
+        """Return the password for the local credential file, or None to cancel. This blocks the flow."""
         ...
 
     def cancelled(self) -> bool:

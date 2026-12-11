@@ -658,6 +658,35 @@ def test_auth_handler_error_stops_the_flow(handler_pty):
 
 
 @needs_pty
+def test_auth_handler_none_password_cancels(handler_pty, caplog):
+    handler = handler_pty["handler"]
+    handler.password = None
+    handler_pty["feed"]([PELICAN_PROMPT_LN])
+    handler_pty["process"].poll.return_value = None
+    handler_pty["process"].returncode = None
+
+    with caplog.at_level("INFO", logger="fsspec.pelican"):
+        assert _jupyter_iterator()._get_token_from_pelican_binary() is None
+    handler_pty["process"].kill.assert_called_once()
+    handler_pty["write"].assert_not_called()
+    assert handler.finished == [False]
+    assert any(r.levelname == "INFO" and "cancelled" in r.getMessage() for r in caplog.records)
+
+
+@needs_pty
+def test_auth_handler_non_str_password_is_reported(handler_pty, caplog):
+    handler = handler_pty["handler"]
+    handler.password = b"s3cret"
+    handler_pty["feed"]([PELICAN_PROMPT_LN])
+
+    with caplog.at_level("WARNING", logger="fsspec.pelican"):
+        assert _jupyter_iterator()._get_token_from_pelican_binary() is None
+    handler_pty["write"].assert_not_called()
+    assert handler.finished == [False]
+    assert any(r.levelno >= 30 and "bytes" in r.getMessage() for r in caplog.records)
+
+
+@needs_pty
 def test_auth_handler_finish_after_token(handler_pty):
     handler_pty["feed"]([FAKE_JWT.encode() + b"\n"])
 
