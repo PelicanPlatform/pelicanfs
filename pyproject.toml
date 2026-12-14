@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pelicanfs"
-version = "2.0.0-rc.0"
+version = "2.0.0"
 description = "An FSSpec Implementation using the Pelican System"
 readme = "README.md"
 license = "Apache-2.0"
