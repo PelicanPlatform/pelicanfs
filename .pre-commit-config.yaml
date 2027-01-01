@@ -20,13 +20,13 @@ repos:
     -   id: end-of-file-fixer
     -   id: check-yaml
 -   repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339  # frozen: v0.17.8
     hooks:
     -   id: ruff-check
         args: ["--fix"]
     -   id: ruff-format
 -   repo: https://github.com/henryiii/flake8-lazy
-    rev: 7f268b3b3aaf7feca756ca610e37971382976365  # frozen: v0.11.0
+    rev: 902f401b8bf051ff7e0acb03c4bee38005204859  # frozen: v1.0.0
     hooks:
     -   id: flake8-lazy
         args: [--apply=set]
@@ -38,7 +38,7 @@ repos:
         pass_filenames: false
         additional_dependencies:
           - aiohttp
-          - cachetools>=8.0.3,<9
+          - cachetools>=8.0.5,<9
           - fsspec
           - igwn-auth-utils
           - pelican-webdav-client>=0.1.2,<1
